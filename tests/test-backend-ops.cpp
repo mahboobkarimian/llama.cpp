@@ -11979,6 +11979,77 @@ struct test_lightning_indexer : public test_case {
     }
 };
 
+// GGML_OP_LIGHTNING_INDEXER with a row list (ggml_lightning_indexer_rows): the keys are every `stride`-th row of a cache whose rows
+// hold `row_vals` values (qwen4exp: the pooled key after the raw key, one pooled key per block of 4 cells), picked by a shuffled row list
+struct test_lightning_indexer_rows : public test_case {
+    const int64_t hsk;
+    const int64_t nh;
+    const int64_t kv;     // keys scored
+    const int64_t nb;     // tokens
+    const int64_t n_rows; // rows of the cache
+    const ggml_type type_K;
+
+    std::string vars() override {
+        return VARS_TO_STR6(hsk, nh, kv, nb, n_rows, type_K);
+    }
+
+    double max_nmse_err() override {
+        return 1e-6;
+    }
+
+    uint64_t op_flops(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return ((2 * hsk + 2) * nh + 1) * kv * nb;
+    }
+
+    test_lightning_indexer_rows(int64_t hsk = 128, int64_t nh = 4, int64_t kv = 256, int64_t nb = 1, int64_t n_rows = 1024, ggml_type type_K = GGML_TYPE_Q8_0)
+        : hsk(hsk), nh(nh), kv(kv), nb(nb), n_rows(n_rows), type_K(type_K) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hsk, nh, nb, 1);
+        ggml_set_name(q, "q");
+
+        // cache rows of 2*hsk values: raw key | pooled key, the indexer reads the pooled half
+        ggml_tensor * cache = ggml_new_tensor_2d(ctx, type_K, 2*hsk, n_rows);
+        ggml_set_name(cache, "cache");
+        ggml_tensor * k = ggml_view_3d(ctx, cache, hsk, 1, n_rows, cache->nb[1], cache->nb[1], ggml_row_size(type_K, hsk));
+        ggml_set_name(k, "k");
+
+        ggml_tensor * w = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, nh, nb, 1, 1);
+        ggml_set_name(w, "w");
+
+        ggml_tensor * m = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, kv, nb, 1, 1);
+        ggml_set_name(m, "m");
+
+        ggml_tensor * rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, kv);
+        ggml_set_name(rows, "rows");
+
+        ggml_tensor * out = ggml_lightning_indexer_rows(ctx, q, k, w, m, rows);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::mt19937 rng(1234);
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (strcmp(t->name, "m") == 0) {
+                init_tensor_kq_mask(t);
+            } else if (strcmp(t->name, "rows") == 0) {
+                // distinct rows in shuffled order, the last row is always picked
+                std::vector<int32_t> all(n_rows);
+                for (int64_t i = 0; i < n_rows; ++i) { all[i] = (int32_t) i; }
+                std::shuffle(all.begin(), all.end() - 1, rng);
+                std::vector<int32_t> sel(all.begin(), all.begin() + kv - 1);
+                sel.push_back((int32_t) (n_rows - 1));
+                ggml_backend_tensor_set(t, sel.data(), 0, sel.size()*sizeof(int32_t));
+            } else if (t->view_src == nullptr) {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 // GGML_OP_TOP_K_MASK
 struct test_top_k_mask : public test_case {
     const ggml_type type;
@@ -12860,6 +12931,24 @@ static const ggml_type other_types[] = {
 // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
 static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 256, 1, 1024, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 256, 1, 1024, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 256, 1, 1024, GGML_TYPE_F32));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 1, 8200, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 1, 8200, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 1, 8200, GGML_TYPE_F32));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 3, 8200, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 3, 8200, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 3, 8200, GGML_TYPE_F32));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 4, 8200, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 4, 8200, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 4, 8200, GGML_TYPE_F32));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 9, 8200, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 9, 8200, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 2050, 9, 8200, GGML_TYPE_F32));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 513, 64, 4096, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 513, 64, 4096, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 513, 64, 4096, GGML_TYPE_F32));
     std::default_random_engine rng(0);
 
     // unary ops
@@ -16875,6 +16964,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 // Test cases for performance evaluation: should be representative of real-world use cases
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 8192, 1, 32768, GGML_TYPE_Q8_0));
+    test_cases.emplace_back(new test_lightning_indexer_rows(128, 4, 25600, 1, 102400, GGML_TYPE_Q8_0));
 
     test_cases.emplace_back(new test_timestep_embedding());
     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));

@@ -1288,6 +1288,10 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
 // The optimized gemm and gemv kernels are used for large matrices without batch.
 // tensor is the quantized weights matrix.
 static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
+    // ggml_lightning_indexer_rows: this backend does not read the row list (src[4])
+    if (op->op == GGML_OP_LIGHTNING_INDEXER && op->src[4] != nullptr) {
+        return false;
+    }
     ggml_backend_opencl_device_context * dev_ctx     = (ggml_backend_opencl_device_context *)dev->context;
     ggml_backend_opencl_context *        backend_ctx = dev_ctx->backend_ctx;
 

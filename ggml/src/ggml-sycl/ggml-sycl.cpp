@@ -7639,6 +7639,10 @@ static ggml_backend_buffer_t ggml_backend_sycl_device_buffer_from_host_ptr(ggml_
 }
 
 static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+    // ggml_lightning_indexer_rows: this backend does not read the row list (src[4])
+    if (op->op == GGML_OP_LIGHTNING_INDEXER && op->src[4] != nullptr) {
+        return false;
+    }
     const ggml_tensor * src0_scale = ggml_get_src_scale(op, 0);
     if (src0_scale != nullptr) {
         if ((op->op != GGML_OP_MUL_MAT && op->op != GGML_OP_MUL_MAT_ID) ||

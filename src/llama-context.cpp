@@ -160,6 +160,12 @@ static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+static const llm_fused_op_probe llm_fused_op_indexer_rows_probe = {
+    /*.op               =*/ LLM_FUSED_OP_INDEXER_ROWS,
+    /*.name             =*/ "lightning indexer over row lists",
+    /*.n_tokens_per_seq =*/ 1,
+};
+
 static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.op               =*/ LLM_FUSED_OP_CONV_2D_DW,
     /*.name             =*/ "direct depthwise conv",
@@ -320,6 +326,9 @@ llama_context::llama_context(
     // only the indexer models build this mask, skip the probe for the others
     cparams.fused_top_k_mask = true;
     cparams.auto_ftkm        = hparams.indexer_top_k > 0;
+
+    cparams.fused_indexer_rows = hparams.indexer_kpool > 0 && getenv("LLAMA_INDEXER_ROWS_DISABLE") == nullptr;
+    cparams.auto_fidxr         = cparams.fused_indexer_rows;
 
     // only the PLE conv uses it, skip the probe for the other models
     cparams.fused_conv_2d_dw = true;
@@ -730,6 +739,11 @@ void llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
         LLAMA_LOG_INFO("%s: resolving fused top-k mask support:\n", func);
         resolve(llm_fused_op_top_k_mask_probe, cparams.fused_top_k_mask);
         cparams.auto_ftkm = false;
+    }
+
+    if (cparams.auto_fidxr) {
+        resolve(llm_fused_op_indexer_rows_probe, cparams.fused_indexer_rows);
+        cparams.auto_fidxr = false;
     }
 
     if (cparams.auto_fcdw) {

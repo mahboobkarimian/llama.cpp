@@ -1646,6 +1646,10 @@ static bool ggml_metal_supports_cpy_type(enum ggml_type tsrc, enum ggml_type tds
 }
 
 bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_tensor * op) {
+    // ggml_lightning_indexer_rows: this backend does not read the row list (src[4])
+    if (op->op == GGML_OP_LIGHTNING_INDEXER && op->src[4] != NULL) {
+        return false;
+    }
     const bool has_simdgroup_mm        = dev->props.has_simdgroup_mm;
     const bool has_simdgroup_reduction = dev->props.has_simdgroup_reduction;
     const bool has_bfloat              = dev->props.has_bfloat;

@@ -25,7 +25,7 @@
 
 template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K>
 static __global__ void lightning_indexer_kernel_mma(
-        const float * Q, const char * K, const float * W, const half * M, float * dst,
+        const float * Q, const char * K, const int32_t * __restrict__ rows, const float * W, const half * M, float * dst,
         int64_t n_stream, int64_t n_batch, int64_t n_kv,
         size_t nb1, size_t nb2, size_t nb3,
         size_t nbq1, size_t nbq2, size_t nbq3,
@@ -195,7 +195,7 @@ static __global__ void lightning_indexer_kernel_mma(
 
 template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K>
 static __global__ void lightning_indexer_kernel_vec(
-        const float * Q, const char * K, const float * W, const half * M, float * dst,
+        const float * Q, const char * K, const int32_t * __restrict__ rows, const float * W, const half * M, float * dst,
         int64_t n_stream, int64_t n_batch, int64_t n_kv,
         size_t nb1, size_t nb2, size_t nb3,
         size_t nbq1, size_t nbq2, size_t nbq3,
@@ -231,7 +231,8 @@ static __global__ void lightning_indexer_kernel_vec(
         for (int k = 0; k < K_VECS_PER_WARP; ++k) {
             int i_kv = start_kv + k;
             if (i_kv < n_kv) {
-                const float4 * k_base = (const float4 *) ((const char *) K + i_kv*nbk2 + i_stream*nbk3);
+                const int64_t i_row = rows ? rows[i_kv] : i_kv;
+                const float4 * k_base = (const float4 *) ((const char *) K + i_row*nbk2 + i_stream*nbk3);
                 k_reg_f[k] = k_base[i_lane];
             } else {
                 k_reg_f[k] = make_float4(0, 0, 0, 0);
@@ -244,7 +245,8 @@ static __global__ void lightning_indexer_kernel_vec(
         for (int k = 0; k < K_VECS_PER_WARP; ++k) {
             int i_kv = start_kv + k;
             if (i_kv < n_kv) {
-                const void * k_base = (const void *) ((const char *) K + i_kv*nbk2 + i_stream*nbk3);
+                const int64_t i_row = rows ? rows[i_kv] : i_kv;
+                const void * k_base = (const void *) ((const char *) K + i_row*nbk2 + i_stream*nbk3);
                 dequantize_k(k_base, &k_reg_f[k], i_lane * 4);
             } else {
                 k_reg_f[k] = make_float4(0, 0, 0, 0);
@@ -341,7 +343,7 @@ static __global__ void lightning_indexer_kernel_vec(
 // element is widened once for all heads, so no dot product needs a cross thread reduction
 template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K, int TOKENS_PER_BLOCK>
 static __global__ void lightning_indexer_kernel_tile(
-        const float * Q, const char * K, const float * W, const half * M, float * dst,
+        const float * Q, const char * K, const int32_t * __restrict__ rows, const float * W, const half * M, float * dst,
         int64_t n_stream, int64_t n_batch, int64_t n_kv,
         size_t nb1, size_t nb2, size_t nb3,
         size_t nbq1, size_t nbq2, size_t nbq3,
@@ -381,7 +383,8 @@ static __global__ void lightning_indexer_kernel_tile(
         half2 lo = make_half2(0.0f, 0.0f);
         half2 hi = lo;
         if (start_kv + r < n_kv) {
-            const char * k_row = K + (start_kv + r)*nbk2 + i_stream*nbk3;
+            const int64_t i_row = rows ? rows[start_kv + r] : start_kv + r;
+            const char * k_row = K + i_row*nbk2 + i_stream*nbk3;
             if constexpr (TYPE_K == GGML_TYPE_F16) {
                 lo = ((const half2 *) k_row)[2*c4 + 0];
                 hi = ((const half2 *) k_row)[2*c4 + 1];
@@ -496,7 +499,7 @@ static __global__ void lightning_indexer_kernel_tile(
     if (K->type == (type_K)) {                                                              \
         lightning_indexer_kernel<WARPS_PER_BLOCK, K_VECS_PER_BLOCK, n_embd, n_head, type_K> \
             <<<grid, block, 0, ctx.stream()>>>(                                             \
-            q_d, k_d, w_d, m_d, dst_d,                                                      \
+            q_d, k_d, rows_d, w_d, m_d, dst_d,                                                      \
             n_stream, n_batch, n_kv,                                                        \
             nb1, nb2, nb3,                                                                  \
             nbq1, nbq2, nbq3,                                                               \
@@ -510,7 +513,7 @@ static __global__ void lightning_indexer_kernel_tile(
 template <int TOKENS_PER_BLOCK>
 static void launch_lightning_indexer_tile(
         ggml_backend_cuda_context & ctx,
-        const float * q_d, const char * k_d, const float * w_d, const half * m_d, float * dst_d,
+        const float * q_d, const char * k_d, const int32_t * rows_d, const float * w_d, const half * m_d, float * dst_d,
         int64_t n_stream, int64_t n_batch, int64_t n_kv,
         size_t nb1, size_t nb2, size_t nb3,
         size_t nbq1, size_t nbq2, size_t nbq3,
@@ -531,7 +534,7 @@ static void launch_lightning_indexer_tile(
     case (type_case):                                                                                        \
         lightning_indexer_kernel_tile<WARPS_PER_BLOCK, K_VECS_PER_BLOCK, 128, 4, type_case, TOKENS_PER_BLOCK>\
             <<<grid, block, 0, ctx.stream()>>>(                                                              \
-            q_d, k_d, w_d, m_d, dst_d,                                                                       \
+            q_d, k_d, rows_d, w_d, m_d, dst_d,                                                                       \
             n_stream, n_batch, n_kv,                                                                         \
             nb1, nb2, nb3,                                                                                   \
             nbq1, nbq2, nbq3,                                                                                \
@@ -595,7 +598,9 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor * 
     const int n_head   = q->ne[1];
     const int n_batch  = q->ne[2];
     const int n_stream = q->ne[3];
-    const int n_kv     = k->ne[2];
+    // ggml_lightning_indexer_rows: key i is row rows[i] of k
+    const int32_t * rows_d = dst->src[4] ? (const int32_t *) dst->src[4]->data : nullptr;
+    const int n_kv     = rows_d ? dst->src[4]->ne[0] : k->ne[2];
 
     const float *   q_d = (const float *)   q->data;
     const char  *   k_d = (const char  *)   k->data;
@@ -723,12 +728,12 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor * 
     } else if (n_embd == 128 && n_head == 4 && n_batch > LIGHTNING_INDEXER_TILE_TOKENS_SMALL) {
         // too few heads for a wmma tile, the tile kernel shares the keys across the tokens
         launch_lightning_indexer_tile<LIGHTNING_INDEXER_TILE_TOKENS>(
-            ctx, q_d, k_d, w_d, m_d, dst_d, n_stream, n_batch, n_kv,
+            ctx, q_d, k_d, rows_d, w_d, m_d, dst_d, n_stream, n_batch, n_kv,
             nb1, nb2, nb3, nbq1, nbq2, nbq3, nbk1, nbk2, nbk3, nbw1, nbw2, nbw3, nbm1, nbm2, nbm3, nem3, k->type);
     } else if (n_embd == 128 && n_head == 4 && n_batch >= LIGHTNING_INDEXER_TILE_MIN_BATCH) {
         // small batch: share K reads across tokens in a 4-token tile
         launch_lightning_indexer_tile<LIGHTNING_INDEXER_TILE_TOKENS_SMALL>(
-            ctx, q_d, k_d, w_d, m_d, dst_d, n_stream, n_batch, n_kv,
+            ctx, q_d, k_d, rows_d, w_d, m_d, dst_d, n_stream, n_batch, n_kv,
             nb1, nb2, nb3, nbq1, nbq2, nbq3, nbk1, nbk2, nbk3, nbw1, nbw2, nbw3, nbm1, nbm2, nbm3, nem3, k->type);
     } else if (n_embd == 128 && n_head == 4) {
         // batch smaller than the tile threshold: use vector kernel
@@ -775,6 +780,11 @@ bool ggml_cuda_lightning_indexer_supported(int device, const ggml_tensor * dst) 
     GGML_TENSOR_LOCALS(size_t,  nb, dst, nb)
 
     if (neq0 != 128) {
+        return false;
+    }
+
+    // the row list is read by the kernels for 4 heads (vec, tile), one stream
+    if (dst->src[4] != nullptr && (neq1 != 4 || neq3 != 1 || dst->src[4]->type != GGML_TYPE_I32)) {
         return false;
     }
 

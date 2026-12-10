@@ -17874,6 +17874,10 @@ static ggml_backend_t ggml_backend_vk_device_init(ggml_backend_dev_t dev, const 
 }
 
 static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+    // ggml_lightning_indexer_rows: this backend does not read the row list (src[4])
+    if (op->op == GGML_OP_LIGHTNING_INDEXER && op->src[4] != nullptr) {
+        return false;
+    }
     ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
     const vk_device& device = ggml_vk_get_device(ctx->device);
 

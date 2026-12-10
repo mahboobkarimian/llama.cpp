@@ -2529,6 +2529,18 @@ extern "C" {
             struct ggml_tensor  * weights,
             struct ggml_tensor  * mask);
 
+    // the lightning indexer over a row list: key i is row rows[i] of k (k: [n_embd_idx, 1, n_rows_k, 1], rows: I32 [n_kv]),
+    // so keys stored inside a cache can be scored in place; one stream only
+    // mask: [n_kv, n_batch, 1, 1], res: [n_kv, n_batch, 1, 1]
+    // a backend that does not read the row list must not take the op (src[4] != NULL)
+    GGML_API struct ggml_tensor * ggml_lightning_indexer_rows(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * k,
+            struct ggml_tensor  * weights,
+            struct ggml_tensor  * mask,
+            struct ggml_tensor  * rows);
+
     // DeepSeek V4 hyper-connections (ref. https://arxiv.org/pdf/2512.24880)
     // In short these operations are replacements for the original residual connection (x = transformer(x) + x)
     // using a richer representation through streams.
