@@ -1924,13 +1924,35 @@ bool llama_context::set_adapter_cvec(
     return res;
 }
 
+// LLAMA_UBATCH_TIMING=1: host time of each step of one-token ubatches (memory apply, graph build, inputs, launch, GPU wait),
+// printed as a mean every 64 such ubatches; the GPU wait adds a synchronize after each graph
+struct ubatch_timing {
+    bool    on = getenv("LLAMA_UBATCH_TIMING") != nullptr && atoi(getenv("LLAMA_UBATCH_TIMING")) != 0;
+    int64_t t[5] = {0, 0, 0, 0, 0};
+    int     n = 0, n_build = 0;
+    void add(const int64_t * d, bool built) {
+        for (int i = 0; i < 5; ++i) { t[i] += d[i]; }
+        n_build += built; n++;
+        if (n == 64) {
+            LLAMA_LOG_INFO("ubatch timing (1 token, mean of 64): apply %.2f ms, build+alloc %.2f ms (%d builds), set_inputs %.2f ms, launch %.2f ms, gpu wait %.2f ms\n",
+                t[0]/64e3, t[1]/64e3, n_build, t[2]/64e3, t[3]/64e3, t[4]/64e3);
+            for (auto & x : t) { x = 0; } n = 0; n_build = 0;
+        }
+    }
+};
+static ubatch_timing g_ubatch_timing;
+
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    const bool timing = g_ubatch_timing.on && ubatch.n_tokens == 1;
+    int64_t tt[6] = { timing ? ggml_time_us() : 0, 0, 0, 0, 0, 0 };
+    bool built = false;
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
         ret = GGML_STATUS_FAILED;
         return nullptr;
     }
 
+    if (timing) { tt[1] = ggml_time_us(); }
     auto * res = get_gf_res_prev();
     auto * gf  = res->get_gf();
 
@@ -1968,7 +1990,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
 
         gf_res_prev_active = res;
+        built = true;
     }
+    if (timing) { tt[2] = ggml_time_us(); }
 
     // set the input data for the input tensors
     {
@@ -1980,11 +2004,19 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
     }
 
+    if (timing) { tt[3] = ggml_time_us(); }
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
         return nullptr;
+    }
+    if (timing) {
+        tt[4] = ggml_time_us();
+        synchronize();
+        tt[5] = ggml_time_us();
+        const int64_t d[5] = { tt[1] - tt[0], tt[2] - tt[1], tt[3] - tt[2], tt[4] - tt[3], tt[5] - tt[4] };
+        g_ubatch_timing.add(d, built);
     }
 
     ret = GGML_STATUS_SUCCESS;
