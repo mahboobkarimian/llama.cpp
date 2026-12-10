@@ -131,6 +131,7 @@ struct llama_context {
 
     // h_nextn device buffer, see llama_set_embeddings_nextn_dev()
     bool set_embeddings_nextn_dev(bool value);
+    bool set_logits_rows(const llama_token * rows, int32_t n_rows);
     bool get_h_nextn_rows(int64_t row0, int64_t n_rows, float * out);
     bool set_h_nextn_rows(int64_t row0, int64_t n_rows, const float * data);
 
@@ -483,6 +484,11 @@ private:
     // device buffer with the h_nextn rows, F32 [n_embd_out, n_batch + n_seq_max]:
     // row r < n_batch is the token at batch index r of the last decode, row n_batch + s is set by the host for seq s
     // ordered with the reader context like the layer input buffer
+    // device buffer with the vocabulary rows of the logits, I32 [n_rows] (see llama_set_logits_rows())
+    ggml_context_ptr        ctx_logits_rows;
+    ggml_backend_buffer_ptr buf_logits_rows;
+    ggml_tensor *           logits_rows = nullptr;
+
     ggml_context_ptr        ctx_h_nextn_dev;
     ggml_backend_buffer_ptr buf_h_nextn_dev;
     ggml_tensor *           h_nextn_dev = nullptr;

@@ -1,3 +1,4 @@
+#include <atomic>
 #include "models.h"
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
@@ -678,7 +679,51 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    // row list (llama_set_logits_rows(), --spec-draft-shortlist): the head as one 1-row matrix per token id, the list picks the rows;
+    // a picked row gets the product it gets in the whole head, the samplers map the list entries back to token ids
+    // (port of AaronWangTT's qwen35moe shortlist, QWen3.6-35B-A3B-Fast commit f16f0eb)
+    ggml_tensor * head_w = model.output;
+    const int64_t n_out  = cur->ne[1];
+    bool all_sampled = !samplers.empty();
+    for (uint32_t i = 0; i < ubatch.n_tokens && all_sampled; ++i) {
+        all_sampled = !ubatch.output[i] || (ubatch.n_seq_id[i] == 1 && samplers.count(ubatch.seq_id[i][0]) > 0);
+    }
+    const char * rows_off = logits_rows == nullptr || n_out < 1 ? "" :
+        !loras->empty()                                                     ? "a LoRA adapter is in use" :
+        get_weight_scale(head_w) != nullptr || get_input_scale(head_w) != nullptr ||
+            build_hadamard_input(head_w, cur) != cur ||
+            prec_policy.prec_acc.count(head_w) || prec_policy.prec_src1.count(head_w) ? "the output head has a scale, a rotation or a precision policy" :
+        ggml_n_dims(head_w) != 2 || !ggml_is_contiguous(head_w)             ? "the output head is not a plain matrix" :
+        !all_sampled                                                        ? "an output has no backend sampler" :
+        n_out > 8                                                           ? "more than 8 outputs" :
+        n_out*logits_rows->ne[0] > head_w->ne[1]                            ? "outputs x rows is above the vocabulary size" : nullptr;
+    if (rows_off != nullptr && rows_off[0] != '\0') {
+        static std::atomic<const char *> logged { nullptr };
+        if (logged.exchange(rows_off) != rows_off) {
+            LLAMA_LOG_WARN("qwen4exp: an MTP graph with %lld outputs computes the whole output head, the logits row list is not used: %s\n",
+                    (long long) n_out, rows_off);
+        }
+    }
+    if (rows_off == nullptr) {
+        const int64_t n_rows = logits_rows->ne[0];
+
+        ggml_tensor * head_rows = ggml_reshape_3d(ctx0, head_w, head_w->ne[0], 1, head_w->ne[1]);
+        ggml_tensor * ids       = ggml_reshape_2d(ctx0, logits_rows, n_rows, 1);
+
+        // one product per output: the kernels for several vectors at a time read two matrix rows per block, here a matrix is one row
+        ggml_tensor * h_out = cur;
+        cur = nullptr;
+        for (int64_t i = 0; i < n_out; ++i) {
+            ggml_tensor * h_i = n_out == 1 ? h_out : ggml_view_1d(ctx0, h_out, h_out->ne[0], i*h_out->nb[1]);
+            ggml_tensor * l_i = ggml_mul_mat_id(ctx0, head_rows, ggml_reshape_3d(ctx0, h_i, h_out->ne[0], 1, 1), ids);
+            l_i = ggml_reshape_2d(ctx0, l_i, n_rows, 1);
+            cur = cur == nullptr ? l_i : ggml_concat(ctx0, cur, l_i, 1);
+        }
+
+        res->t_logits_rows = logits_rows;
+    } else {
+        cur = build_lora_mm(head_w, cur);
+    }
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

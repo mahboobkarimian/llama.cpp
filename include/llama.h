@@ -1219,6 +1219,12 @@ extern "C" {
     // Returns false if the buffer cannot be used, the rows are then extracted to host memory.
     LLAMA_API bool llama_set_embeddings_nextn_dev(struct llama_context * ctx, bool value);
 
+    // Compute the logits of this context only for the vocabulary rows `rows` (distinct token ids, n_rows of them); n_rows = 0 restores the whole vocabulary.
+    // Only for outputs that are sampled on the backend (llama_set_sampler()): the samplers get the token ids as candidates, the raw logits are not available.
+    // Returns false and logs the reason if the context does not support it or the list is not valid; the whole vocabulary is used then.
+    // Supported: the MTP draft context of qwen4exp with a Q8_0 output head on a single ROCm device (port of AaronWangTT's qwen35moe shortlist).
+    LLAMA_API bool llama_set_logits_rows(struct llama_context * ctx, const llama_token * rows, int32_t n_rows);
+
     // Copy rows of the h_nextn device buffer to or from host memory, ordered after the last decode and its readers
     LLAMA_API bool llama_get_embeddings_nextn_rows(struct llama_context * ctx, int64_t row0, int64_t n_rows, float * out);
     LLAMA_API bool llama_set_embeddings_nextn_rows(struct llama_context * ctx, int64_t row0, int64_t n_rows, const float * data);
