@@ -6,6 +6,9 @@
 #include "llama-hparams.h"
 #include "llama.h"
 
+#ifdef __linux__
+#include <fcntl.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cinttypes>
@@ -2052,6 +2055,24 @@ bool llama_model_loader::load_all_data(
                 }
             }
         }
+#ifdef __linux__
+        // drop the page cache of the model files: the weights now live in their own buffers, and on an integrated GPU (one
+        // memory for CPU and GPU) a cache of tens of GB leaves no free memory, so the next allocation makes the kernel
+        // reclaim and compact memory while GPU kernels run. With ROCm on a Radeon 780M that makes the driver evict the
+        // process queues, the firmware does not preempt a long kernel in time and the GPU is reset. Pages still mapped
+        // (tensors read from the mapping on the CPU, lazy tensors) are not dropped. LLAMA_KEEP_PAGE_CACHE=1 keeps the cache.
+        {
+            const char * keep = getenv("LLAMA_KEEP_PAGE_CACHE");
+            if (keep == nullptr || atoi(keep) == 0) {
+                for (const auto & file : files) {
+                    const int fd = file->file_id();
+                    if (fd >= 0 && posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) != 0) {
+                        LLAMA_LOG_DEBUG("%s: posix_fadvise(DONTNEED) failed for '%s'\n", __func__, file->path());
+                    }
+                }
+            }
+        }
+#endif
         if (progress_callback) {
             // Even though the model is done loading, we still honor
             // cancellation since we need to free allocations.
