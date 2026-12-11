@@ -2393,6 +2393,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         batch.clear();
 
         // keep track of which sequences are still drafting
+        // QWEN4_MTP_CUM_PMIN (port of Bogdan7c's qwen4 RDNA3 patch): stop drafting a sequence once the product of the draft
+        // probabilities of its drafted tokens falls below this value (0: off)
+        static const float cum_p_min = []() -> float {
+            const char * env = getenv("QWEN4_MTP_CUM_PMIN");
+            return env ? (float) std::atof(env) : 0.0f;
+        }();
+        std::vector<float> cum_p(n_seq, 1.0f);
+
         int n_drafting = 0;
         std::vector<bool> drafting(n_seq);
 
@@ -2491,6 +2499,28 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                     n_drafting--;
 
                     continue;
+                }
+
+                if (cum_p_min > 0.0f && cur_p->size > 0) {
+                    float max_l = cur_p->data[0].logit;
+                    for (size_t c = 1; c < cur_p->size; ++c) {
+                        max_l = std::max(max_l, cur_p->data[c].logit);
+                    }
+                    float sum_e = 0.0f;
+                    float sel_e = 0.0f;
+                    for (size_t c = 0; c < cur_p->size; ++c) {
+                        const float e = std::exp(cur_p->data[c].logit - max_l);
+                        sum_e += e;
+                        if (cur_p->data[c].id == id) {
+                            sel_e = e;
+                        }
+                    }
+                    cum_p[seq_id] *= sum_e > 0.0f ? sel_e / sum_e : 0.0f;
+                    if (cum_p[seq_id] < cum_p_min) {
+                        drafting[seq_id] = false;
+                        n_drafting--;
+                        continue;
+                    }
                 }
 
                 common_sampler_accept(smpl, id, true);
