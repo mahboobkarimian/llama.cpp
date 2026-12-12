@@ -442,8 +442,17 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args & a
     }
     const auto & info = ggml_cuda_info().devices[device];
 #ifdef GGML_USE_HIP
-    if (GGML_CUDA_CC_IS_RDNA3_5(info.cc)) {
-        if (a.n_tokens < 2048) {
+    if (GGML_CUDA_CC_IS_RDNA3(info.cc)) {
+        // RDNA3_5 was benchmarked by upstream (>= 2048 tokens).  RDNA3_0 shares the WMMA path;
+        // GGML_CUDA_GDN_MMA_MIN_TOKENS overrides the threshold on every RDNA3.
+        static const int64_t min_env = [] {
+            const char * e = getenv("GGML_CUDA_GDN_MMA_MIN_TOKENS");
+            return e && *e ? (int64_t) atoll(e) : (int64_t) -1;
+        }();
+        // gfx1103 (780M iGPU): 64 measured (Qwen4 pp512, the scan 134 -> 75 ms); other RDNA3_0 unmeasured: off
+        const int64_t min_tokens = min_env >= 0 ? min_env :
+            GGML_CUDA_CC_IS_RDNA3_5(info.cc) ? 2048 : info.cc == GGML_CUDA_CC_OFFSET_AMD + 0x1103 ? 64 : INT64_MAX;
+        if (a.n_tokens < min_tokens) {
             return gdn_path::ar;
         }
         return init<16, 64>(device) ? gdn_path::slice64 : gdn_path::ar;

@@ -15782,6 +15782,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_concat(type, {1, 37, 1, 1}, ne_b_d, 0, 16));
         }
         test_cases.emplace_back(new test_concat(type, {64, 37, 1, 1}, 32, 0, 16));
+        test_cases.emplace_back(new test_concat(type, {3, 300, 2, 3}, 77, 0, 16));
+        test_cases.emplace_back(new test_concat(type, {3, 8448, 1, 1}, 512, 0, 16));
         // Empty src0
         test_cases.emplace_back(new test_concat(type, {0, 64, 1, 1}, 33, 0, 16));
     }

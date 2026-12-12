@@ -251,8 +251,75 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
     }
 }
 
+// dim 0, src1 a transposed view (its dim 1 is the contiguous one), dst contiguous in dim 0: the
+// conv-state join of the delta-net/mamba graphs, concat(state, transpose(x), 0).  The generic kernel
+// reads src1 one strided element per thread; this one moves 32x32 tiles through shared memory so the
+// reads (along src1 dim 1) and the writes (along dst dim 0) are both coalesced.  A pure copy.
+#define CONCAT_T_TILE 32
+#define CONCAT_T_ROWS 8
+template <typename T>
+static __global__ void __launch_bounds__(CONCAT_T_TILE * CONCAT_T_ROWS)
+    concat_dim0_transposed(
+        const char * __restrict__ src0, const char * __restrict__ src1, char * __restrict__ dst,
+        const int64_t ne00, const int64_t ne10, const int64_t ne1, const int64_t ne2, const int64_t ne23,
+        const uint64_t nb01, const uint64_t nb02, const uint64_t nb03, const uint64_t nb00,
+        const uint64_t nb10, const uint64_t nb12, const uint64_t nb13, const uint64_t nb11,
+        const uint64_t nb0, const uint64_t nb1, const uint64_t nb2, const uint64_t nb3) {
+    __shared__ T tile[CONCAT_T_TILE][CONCAT_T_TILE + 1];
+    const int     tx = threadIdx.x;
+    const int     ty = threadIdx.y;
+    const int64_t t0 = (int64_t) blockIdx.x * CONCAT_T_TILE;   // token (src1 dim 0, dst dim 0 - ne00)
+    const int64_t c0 = (int64_t) blockIdx.y * CONCAT_T_TILE;   // channel (dim 1)
+    for (int64_t i23 = blockIdx.z; i23 < ne23; i23 += gridDim.z) {
+        const int64_t i2 = i23 % ne2;
+        const int64_t i3 = i23 / ne2;
+        const char * s1 = src1 + i3*nb13 + i2*nb12;
+        char       * d  = dst  + i3*nb3  + i2*nb2;
+        if (blockIdx.x == 0) {
+            // the src0 columns of these channels (ne00 is small: the conv state)
+            for (int64_t j = ty; j < CONCAT_T_TILE; j += CONCAT_T_ROWS) {
+                const int64_t c = c0 + j;
+                if (c >= ne1) break;
+                for (int64_t i0 = tx; i0 < ne00; i0 += CONCAT_T_TILE) {
+                    *(T *) (d + c*nb1 + i0*nb0) = *(const T *) (src0 + i3*nb03 + i2*nb02 + c*nb01 + i0*nb00);
+                }
+            }
+        }
+        for (int j = ty; j < CONCAT_T_TILE; j += CONCAT_T_ROWS) {
+            const int64_t t = t0 + j;
+            const int64_t c = c0 + tx;
+            if (t < ne10 && c < ne1) {
+                tile[j][tx] = *(const T *) (s1 + t*nb10 + c*nb11);
+            }
+        }
+        __syncthreads();
+        for (int j = ty; j < CONCAT_T_TILE; j += CONCAT_T_ROWS) {
+            const int64_t c = c0 + j;
+            const int64_t t = t0 + tx;
+            if (t < ne10 && c < ne1) {
+                *(T *) (d + c*nb1 + (ne00 + t)*nb0) = tile[tx][j];
+            }
+        }
+        __syncthreads();
+    }
+}
+
 template <typename T>
 static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, int dim, cudaStream_t stream) {
+    if (dim == 0 && src1->nb[1] == sizeof(T) && src1->nb[0] != sizeof(T) && dst->nb[0] == sizeof(T) &&
+            src1->ne[0] >= CONCAT_T_TILE && getenv("GGML_CUDA_CONCAT_T_DISABLE") == nullptr) {
+        const int64_t ne23 = dst->ne[2] * dst->ne[3];
+        dim3 grid((src1->ne[0] + CONCAT_T_TILE - 1) / CONCAT_T_TILE, (dst->ne[1] + CONCAT_T_TILE - 1) / CONCAT_T_TILE,
+                  (unsigned) std::min<int64_t>(ne23, 65535));
+        GGML_ASSERT(grid.y <= 65535);
+        concat_dim0_transposed<T><<<grid, dim3(CONCAT_T_TILE, CONCAT_T_ROWS), 0, stream>>>(
+            (const char *) src0->data, (const char *) src1->data, (char *) dst->data,
+            src0->ne[0], src1->ne[0], dst->ne[1], dst->ne[2], ne23,
+            src0->nb[1], src0->nb[2], src0->nb[3], src0->nb[0],
+            src1->nb[0], src1->nb[2], src1->nb[3], src1->nb[1],
+            dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
+        return;
+    }
     if (dim != 3 && ggml_is_contiguous_to_3(src0) && ggml_is_contiguous_to_3(src1)) {
         concat_cont_cuda<T>(src0, src1, dst, dim, stream);
     } else if (dim == 3 && ggml_is_contiguous(src0) && ggml_is_contiguous(src1)) {

@@ -501,8 +501,21 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
             switch (type) {
                 case GGML_TYPE_Q2_K:
                     return ne11 <= 128;
-                case GGML_TYPE_Q6_K:
+                case GGML_TYPE_Q6_K: {
+                    // GGML_CUDA_Q6K_MMQ_MAX: largest batch that takes MMQ (the default was measured on discrete cards)
+                    static const int64_t q6k_max_env = [] {
+                        const char * e = getenv("GGML_CUDA_Q6K_MMQ_MAX");
+                        return e && *e ? (int64_t) atoll(e) : (int64_t) -1;
+                    }();
+                    if (q6k_max_env >= 0) {
+                        return ne11 <= q6k_max_env;
+                    }
+                    // gfx1103 (780M/760M iGPU): MMQ wins at every batch (pp512 +4 % on Qwen4 UD-IQ3_S)
+                    if (cc == GGML_CUDA_CC_OFFSET_AMD + 0x1103) {
+                        return true;
+                    }
                     return ne11 <= (GGML_CUDA_CC_IS_RDNA3_0(cc) ? 128 : 256);
+                }
                 case GGML_TYPE_IQ2_XS:
                 case GGML_TYPE_IQ2_S:
                     return GGML_CUDA_CC_IS_RDNA3_5(cc) || GGML_CUDA_CC_IS_RDNA4_M(cc) || ne11 <= 128;
