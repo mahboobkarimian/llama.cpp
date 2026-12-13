@@ -2,7 +2,8 @@
 
 Branch `qwen4-next`: upstream llama.cpp plus changes to run Qwen4-35B-A3B (`qwen4exp`) quickly on the
 Radeon 780M integrated GPU (Ryzen 7 7840U / 8840U class), with ROCm or Vulkan. The model itself is not
-patched: stock GGUF files, stock MTP head.
+patched: stock GGUF files, stock MTP head. Multi-turn coding sessions with Pi on the full 131K context work (see
+"Using it from Pi").
 
 Measured on a ThinkPad P16s Gen 2: Ryzen 7 PRO 7840U, Radeon 780M, 64 GB LPDDR5-6400 (GPU reads about
 80 GB/s), Ubuntu 26.04, Linux 7.0, ROCm 10.1, Mesa RADV, power profile `balanced` (about 25-30 W).
@@ -81,9 +82,17 @@ on the 780M. The server speaks the OpenAI and Anthropic APIs on `http://127.0.0.
 }
 ```
 
-Then `pi --provider local-qwen4 --model qwen4`. The server's prompt cache is reused across turns, so after the first
-turn only the new messages and tool results are read. When the context fills, Pi's automatic compaction summarizes
-older turns; after a compaction the server reads the whole (shorter) prompt again.
+Then `pi --provider local-qwen4 --model qwen4`.
+
+**Long coding sessions work.** Multi-turn Pi coding sessions on the full 131,072-token context run well on the
+780M (ROCm with `AMD_SERIALIZE_KERNEL=3`, or Vulkan), with tool calls, file reads and edits. What to expect:
+- The server's prompt cache is reused across turns (Pi's footer shows the cache hit rate, usually above 99 %),
+  so each turn reads only the new messages and tool results, at about 250 t/s.
+- Writing with MTP is about 27-31 t/s at 20-25K tokens of context and slows gradually as the context grows.
+- Reading a big file into the conversation costs its size: a 30K-token file is about two minutes.
+- When the context fills, Pi's automatic compaction summarizes older turns, and the server then reads the whole
+  (shorter) prompt once. To compact a little earlier, put this in `~/.pi/agent/settings.json`:
+  `"compaction": { "enabled": true, "reserveTokens": 20000, "keepRecentTokens": 20000 }`.
 
 ## Speeds
 
